@@ -1,0 +1,19 @@
+@media (max-width: 960px), (max-height: 620px) {
+  #landing-page {padding: 8px; overflow-y: auto; display: block;}
+  .landing-split-container {height: auto; min-height: 100%; max-height: none;}
+  .split-side-dark {padding: clamp(12px,3vw,28px); justify-content: center;}
+  .dark-hero-body {margin: 0; padding: 12px 0 0;}
+  .dark-hero-title {font-size: clamp(22px,3.8vw,40px); line-height: 1.2; margin: 0 0 9px;}
+  .dark-hero-desc {font-size: 13px; line-height: 1.4; margin: 0 0 12px;}
+  .dark-actions {margin-top: 0;}
+  .btn-hero-white {padding: 8px 14px; font-size: 14px;}
+  .split-side-light {min-width: 0;}
+}
+@media (max-height: 330px) {
+  .dark-nav-brand {display: none;}
+  .dark-hero-body {padding: 0;}
+}
+@media (max-width: 470px) {
+  .landing-split-container {flex-direction: column;}
+  .split-side-light {min-height: 140px;}
+}

@@ -1,0 +1,212 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' resource: 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; frame-src about:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<script src="../vendor/katex/katex.min.js"></script></head><body style="margin:0">
+<script>
+function execute(code,timeout,done) {
+  function workerMain() {
+    self.onmessage = e => {
+      const logs = [], capture = {};
+      for (const level of ['log','warn','error']) capture[level] = (...args) => {
+        if(logs.length<512) logs.push(args.map(x => typeof x==='object' ? JSON.stringify(x) : String(x)).join(' ').slice(0,2048));
+      };
+      try {
+        const result=new Function('console','Math',e.data)(capture,Math);
+        self.postMessage({result:result ?? null,stdout:logs.join('\n')});
+      } catch(error) {self.postMessage({error:error.message,stdout:logs.join('\n')});}
+    };
+  }
+  const url=URL.createObjectURL(new Blob(['('+workerMain.toString()+')()'],{type:'text/javascript'}));
+  let worker;
+  try {worker=new Worker(url);} catch(error) {
+    URL.revokeObjectURL(url);done({error:error.message});return;
+  }
+  const end=result=>{clearTimeout(timer);worker.terminate();URL.revokeObjectURL(url);done(result);};
+  const timer=setTimeout(()=>end({error:'代码执行超时'}),timeout);
+  worker.onmessage=e=>end(e.data);
+  worker.onerror=e=>end({error:e.message});
+  worker.postMessage(code);
+}
+const results=new Map();
+function nativeExecute(id,code,ms){
+  execute(code,ms,r=>{results.set(id,r);setTimeout(()=>results.delete(id),30000);});
+}
+function nativeResult(id){
+  const result=results.get(id);
+  results.delete(id);
+  return result ? JSON.stringify(result) : null;
+}
+let generation=0;
+function nativePreview(lang,code,notify=()=>{}){
+  const version=++generation;
+  const finish=(state,text)=>{if(version===generation)notify({state,text});};
+  if(/^(canvas|js|javascript)$/i.test(lang) && (lang==='canvas' || /\b(?:document|window|HTMLCanvasElement|requestAnimationFrame)\b/.test(code))){
+    code='<canvas id="canvas" style="max-width:100%" width="640" height="420"></canvas><script>'+code.replace(/<\/script/gi,'<\\/script')+'<\/script>';
+    lang='html';
+  }
+  if(/^(js|javascript)$/i.test(lang)){
+    const pre=document.createElement('pre');
+    document.body.style.background='#0b1726';
+    pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;margin:0;color:#d6efe7;font:15px/1.55 monospace';
+    document.body.replaceChildren(pre);
+    execute(code,3000,r=>{
+      if(version!==generation)return;
+      pre.textContent=[r.stdout,r.error].filter(Boolean).join('\n') || String(r.result ?? '运行完成');
+      finish(r.error?'error':'ready',pre.textContent);
+    });
+  }else{
+    const frame=document.createElement('iframe');
+    frame.setAttribute('sandbox','allow-scripts');
+    document.body.style.cssText='margin:0;display:flex;flex-direction:column;height:100vh;background:#102034';
+    frame.style.cssText='display:block;border:0;width:100%;flex:1;min-height:0';
+    const output=document.createElement('pre');
+    output.style.cssText='display:none;max-height:26vh;overflow:auto;white-space:pre-wrap;color:#dceafa;background:#132235;margin:0;padding:10px';
+    function report(){
+      const emit=(kind,message)=>parent.postMessage({kind,message:String(message).slice(0,4000)},'*');
+      let failed=false;
+      function fail(message){
+        failed=true;
+        emit('preview-error',message);
+      }
+      function describe(x){
+        if(x instanceof Error)return x.message;
+        if(typeof x==='object'){try{return JSON.stringify(x);}catch{return String(x);}}
+        return String(x);
+      }
+      for(const level of ['log','warn','error']){
+        console[level]=(...args)=>emit('preview-log',level+'  '+args.map(describe).join(' '));
+      }
+      addEventListener('error',e=>{
+        let detail=e.message+' · '+e.lineno+':'+e.colno;
+        if(/getContext/.test(detail))detail+='。请核对 canvas 的 id 与脚本选择器。';
+        fail(detail);
+      });
+      addEventListener('message',e=>{
+        if(e.source===parent && e.data?.kind==='preview-zoom' && typeof e.data.zoom==='number' && e.data.zoom>0 && e.data.zoom<=3){
+          document.documentElement.style.zoom=String(e.data.zoom);
+        }
+      });
+      addEventListener('unhandledrejection',e=>fail(describe(e.reason)));
+      addEventListener('load',()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(!failed)emit('preview-ready',document.body?.innerText || Array.from(document.querySelectorAll('svg text,svg title'),n=>n.textContent).join(' '));
+      })));
+    }
+    // Parse without executing. Keep data scripts and currentScript in their original positions.
+    const doc=new DOMParser().parseFromString(code,'text/html');
+    // Recover a unique padded canvas id only when the script requests its unpadded spelling.
+    const scripts=Array.from(doc.scripts,script=>script.textContent).join('\n');
+    const requested=new Set(Array.from(scripts.matchAll(/\bgetElementById\(\s*(['"])([^'"]+)\1\s*\)/g),match=>match[2]));
+    const elements=Array.from(doc.querySelectorAll('[id]'));
+    for(const canvas of doc.querySelectorAll('canvas[id]')){
+      const key=canvas.id.trim();
+      if(key!==canvas.id && requested.has(key) && !requested.has(canvas.id) &&
+         elements.filter(el=>el.id.trim()===key).length===1){canvas.id=key;}
+    }
+    for(const svg of doc.querySelectorAll('svg')){
+      if(!svg.getAttribute('viewBox')){
+        const rw=parseFloat(svg.getAttribute('width')||'');
+        const rh=parseFloat(svg.getAttribute('height')||'');
+        if(Number.isFinite(rw) && Number.isFinite(rh) && rw>0 && rh>0){
+          svg.setAttribute('viewBox','0 0 '+rw+' '+rh);
+        }
+      }
+      const inlineBg=svg.getAttribute('style')||'';
+      const hasBackdrop=svg.querySelector('rect[width="100%"],rect[width="'+svg.getAttribute('width')+'"]')!==null;
+      if(!/background/i.test(inlineBg) && !hasBackdrop){
+        svg.style.background='#f8fbfe';
+        svg.style.boxShadow='0 12px 36px rgba(0,0,0,0.38)';
+      }
+    }
+    const boot=doc.createElement('script');
+    boot.textContent='('+report.toString()+')()';
+    const style=doc.createElement('style');
+    style.textContent=':where(html){background:#f8fbfe;color:#152538}body{margin:0;min-height:100vh;box-sizing:border-box}canvas,svg,img{max-width:100%;max-height:100vh;object-fit:contain}:where(html:has(body>canvas:only-of-type),html:has(body>svg:only-of-type)){background:#0c1829}body:has(>canvas:only-of-type),body:has(>svg:only-of-type){display:flex;align-items:center;justify-content:center;padding:12px;background:#0c1829}:where(body>svg:only-of-type){width:min(94vw,980px);height:auto;max-width:100%;max-height:calc(100vh - 24px);border-radius:14px}:where(body>canvas:only-of-type){max-width:100%;max-height:calc(100vh - 24px);border-radius:12px}';
+    const replay=doc.createElement('script');
+    function mountScripts(){
+      for(const el of document.querySelectorAll('script[data-wenju-script]')){
+        const script=document.createElement('script');
+        for(const a of el.attributes){
+          if(a.name!=='data-wenju-script' && a.name!=='type')script.setAttribute(a.name,a.value);
+        }
+        script.type=el.dataset.wenjuScript;
+        script.textContent=el.textContent;
+        el.replaceWith(script);
+      }
+    }
+    replay.textContent='('+mountScripts.toString()+')()';
+    for(const el of doc.querySelectorAll('script')){
+      if(!el.type || /^(module|(?:text|application)\/(?:java|ecma)script)$/i.test(el.type)){
+        el.dataset.wenjuScript=el.type;el.type='application/x-wenju-pending';
+      }
+    }
+    doc.head.prepend(style,boot);
+    doc.body.append(replay);
+    if(window.katex && doc.body){
+      const skipTags=new Set(['SCRIPT','STYLE','CODE','PRE','TEXTAREA','SVG','MATH']);
+      const walk=doc.createTreeWalker(doc.body,4);
+      const targets=[];
+      let node;
+      while((node=walk.nextNode())){
+        const p=node.parentElement;
+        if(p && !skipTags.has(p.tagName.toUpperCase()) && /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+\$)/.test(node.nodeValue||'')){
+          targets.push(node);
+        }
+      }
+      const texPat=/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+\$)/g;
+      for(const t of targets){
+        const raw=t.nodeValue||'';texPat.lastIndex=0;
+        let last=0,m;const frag=doc.createDocumentFragment();
+        while((m=texPat.exec(raw))!==null){
+          if(m.index>last){frag.append(doc.createTextNode(raw.slice(last,m.index)));}
+          const tok=m[0],disp=tok.startsWith('$$')||tok.startsWith('\\[');
+          const expr=tok.slice(disp?2:tok.startsWith('\\(')?2:1,-(disp?2:tok.endsWith('\\)')?2:1)).trim();
+          try{
+            const html=katex.renderToString(expr,{displayMode:disp,throwOnError:false,output:'mathml'});
+            const tmp=doc.createElement('span');tmp.innerHTML=html;
+            while(tmp.firstChild){frag.append(tmp.firstChild);}
+          }catch(_){frag.append(doc.createTextNode(tok));}
+          last=texPat.lastIndex;
+        }
+        if(last<raw.length){frag.append(doc.createTextNode(raw.slice(last)));}
+        t.parentNode.replaceChild(frag,t);
+      }
+    }
+    const markup='<!doctype html>'+doc.documentElement.outerHTML;
+    // ArkWeb can load a newly attached frame at 0 x 0. Start a fresh document only after
+    // the child has a viewport, so parser scripts can size a canvas and still see DOMContentLoaded.
+    frame.srcdoc='<script>(function wait(){if(innerWidth>0 && innerHeight>0){parent.postMessage("wenju-frame-sized","*");}else{requestAnimationFrame(wait);}})()<\/script>';
+    window.onmessage=e=>{
+      if(version!==generation || e.source!==frame.contentWindow)return;
+      if(e.data==='wenju-frame-sized'){if(frame.srcdoc!==markup)frame.srcdoc=markup;return;}
+      if(typeof e.data?.message!=='string')return;
+      if(e.data.kind==='preview-log'){
+        output.style.display='block';
+        output.textContent=(output.textContent+e.data.message+'\n').slice(-24000);
+      }else if(e.data.kind==='preview-error'){finish('error',e.data.message);}
+      else if(e.data.kind==='preview-ready'){finish('ready',e.data.message);}
+    };
+    document.body.replaceChildren(frame,output);
+  }
+}
+window.addEventListener('message',event=>{
+  if(!event.ports.length)return;
+  const port=event.ports[0],msg=event.data;
+  if(msg==='wenju-preview' && window===window.top){
+    port.onmessage=e=>{
+      const request=JSON.parse(e.data);
+      if(typeof request.zoom==='number' && request.zoom>0 && request.zoom<=3){
+        const frame=document.querySelector('iframe'),pre=document.querySelector('pre');
+        if(frame){frame.contentWindow.postMessage({kind:'preview-zoom',zoom:request.zoom},'*');}
+        else if(pre){pre.style.fontSize=(15*request.zoom)+'px';}
+        return;
+      }
+      const complete=status=>{port.postMessage(JSON.stringify(status));};
+      try{nativePreview(request.language,request.code,complete);}
+      catch(error){complete({state:'error',text:error.message});}
+    };
+    return;
+  }
+  if(event.source!==parent)return;
+  if(msg.kind==='preview'){nativePreview('html',msg.html);port.close();}
+  else if(msg.kind==='execute')execute(msg.code,msg.timeout,r=>{port.postMessage(r);port.close();});
+});
+</script></body></html>
